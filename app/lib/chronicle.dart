@@ -33,14 +33,24 @@ class Chronicle extends StatefulWidget {
 }
 
 class _ChronicleState extends State<Chronicle> {
+  late DateTime end = DateTime.parse('${widget.day}T00:00:00Z');
+  String get lastDay => dayKey(end);
+  void moveWeek(int days) {
+    setState(() {
+      end = end.add(Duration(days: days));
+      events = load();
+    });
+  }
+
   Future<(List<Map<String, Object?>>, List<Map<String, Object?>>)> load() =>
-      (chronicleWeek(widget.day), goalFortnight(widget.day)).wait;
+      (chronicleWeek(lastDay), goalFortnight(lastDay)).wait;
   late var events = load();
   @override
   Widget build(BuildContext context) => Scaffold(
       appBar: AppBar(title: const Text('Журнал персонажа')),
       body: SafeArea(
           child: FutureBuilder(
+              key: ValueKey(lastDay),
               future: events,
               builder: (context, snapshot) {
                 if (snapshot.hasError) {
@@ -71,10 +81,27 @@ class _ChronicleState extends State<Chronicle> {
                   'Фокус',
                   'Победа'
                 ];
-                final hint = journalHint(widget.day, measures, DateTime.now());
+                final hint = journalHint(lastDay, measures, DateTime.now());
                 return ListView(padding: const EdgeInsets.all(16), children: [
-                  Text('7 дней по ${widget.day}',
-                      style: Theme.of(context).textTheme.titleLarge),
+                  Row(children: [
+                    IconButton(
+                        tooltip: 'Предыдущая неделя',
+                        icon: const Icon(Icons.chevron_left),
+                        onPressed:
+                            end.subtract(const Duration(days: 7)).year < 1900
+                                ? null
+                                : () => moveWeek(-7)),
+                    Expanded(
+                        child: Text(
+                            '${dayKey(end.subtract(const Duration(days: 6)))} — $lastDay',
+                            textAlign: TextAlign.center)),
+                    IconButton(
+                        tooltip: 'Следующая неделя',
+                        icon: const Icon(Icons.chevron_right),
+                        onPressed: lastDay.compareTo(widget.day) >= 0
+                            ? null
+                            : () => moveWeek(7)),
+                  ]),
                   if (rows.isEmpty)
                     const Text('За эти дни событий в хронике пока нет.')
                   else
@@ -83,7 +110,7 @@ class _ChronicleState extends State<Chronicle> {
                   for (final group in groups.entries)
                     ExpansionTile(
                         title: Text(group.key),
-                        initiallyExpanded: group.key == widget.day,
+                        initiallyExpanded: group.key == lastDay,
                         children: [
                           for (final event in group.value)
                             ListTile(
@@ -105,14 +132,13 @@ class _ChronicleState extends State<Chronicle> {
               })));
 
   Widget _goalTile(Measure kind, List<Map<String, Object?>> rows) {
-    final start = dayKey(DateTime.parse('${widget.day}T00:00:00Z')
-        .subtract(const Duration(days: 6)));
+    final start = dayKey(end.subtract(const Duration(days: 6)));
     final records = rows.where((r) => r['kind'] == kind.name);
     final current =
         records.where((r) => (r['day'] as String).compareTo(start) >= 0);
     final previous =
         records.where((r) => (r['day'] as String).compareTo(start) < 0);
-    final gaps = missingMeasureDays(widget.day, kind, current, DateTime.now());
+    final gaps = missingMeasureDays(lastDay, kind, current, DateTime.now());
     String summary(Iterable<Map<String, Object?>> period) {
       if (period.isEmpty) return 'нет записей';
       final hits = period

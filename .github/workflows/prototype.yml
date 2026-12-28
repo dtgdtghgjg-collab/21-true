@@ -1,4 +1,4 @@
-name: Build calendar prototype
+name: Build iPhone prototype
 on:
   workflow_dispatch:
   push:
@@ -7,10 +7,7 @@ permissions:
   contents: read
 jobs:
   build:
-    strategy:
-      matrix:
-        os: [ubuntu-24.04, macos-15]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-15
     defaults:
       run:
         working-directory: app
@@ -20,15 +17,10 @@ jobs:
         with:
           flutter-version: '3.50.4'
           cache: true
-      - if: runner.os == 'Linux'
-        run: flutter create --no-pub --project-name app21 --platforms=android .
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
-      - if: runner.os == 'Linux'
-        run: flutter build apk --debug
-      - if: runner.os == 'macOS'
-        name: Check calendar startup on an iPhone simulator
+      - name: Check calendar startup on an iPhone simulator
         timeout-minutes: 25
         run: |
           device=$(xcrun simctl list devices available -j | jq -er '
@@ -52,7 +44,7 @@ jobs:
           done
           echo "Calendar did not initialize its notes database on the iPhone simulator" >&2
           exit 1
-      - if: runner.os == 'macOS'
+      - name: Package unsigned IPA
         run: |
           flutter build ios --release --no-codesign
           mkdir -p Payload
@@ -60,6 +52,6 @@ jobs:
           ditto -c -k --keepParent Payload app21-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: app21-${{ runner.os }}
-          path: ${{ runner.os == 'macOS' && 'app/app21-unsigned.ipa' || 'app/build/app/outputs/flutter-apk/app-debug.apk' }}
+          name: app21-macOS
+          path: app/app21-unsigned.ipa
           if-no-files-found: error

@@ -79,5 +79,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Всего минут: 1 · XP: 1'), findsOneWidget);
     expect((await db.query('focus')).single['active'], 0);
+    await tester.pumpWidget(const MaterialApp(home: Chronicle('2027-01-01')));
+    await tester.pumpAndSettle();
+    expect(find.text('2026-12-26 — 2027-01-01'), findsOneWidget);
+    await tester.tap(find.byTooltip('Предыдущая неделя'));
+    await tester.pumpAndSettle();
+    expect(find.text('2026-12-19 — 2026-12-25'), findsOneWidget);
+    await tester.tap(find.byTooltip('Следующая неделя'));
+    await tester.pumpAndSettle();
+    expect(find.text('2026-12-26 — 2027-01-01'), findsOneWidget);
   });
 }
