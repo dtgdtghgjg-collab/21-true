@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:app21/collection.dart';
 
 import 'package:app21/activity_progress.dart';
 import 'package:app21/development.dart';
@@ -9,6 +10,32 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
+  test('Зимняя коллекция считает разные дни и хранит дату награды после сезона',
+      () {
+    final days = [
+      '2027-03-01',
+      '2026-11-30',
+      '2027-02-28',
+      '2026-12-01',
+      '2026-12-01',
+      '2027-01-15'
+    ];
+    expect(winterDays(days, '2027-01-01'), ['2026-12-01']);
+    expect(winterDays(days, '2027-04-01'),
+        ['2026-12-01', '2027-01-15', '2027-02-28']);
+  });
+  testWidgets('Коллекция отображает полученный трофей и скрывает секрет',
+      (tester) async {
+    await tester.pumpWidget(const MaterialApp(
+        home: CollectionPage({'Первое выполненное дело': '2027-01-02'})));
+    expect(find.text('Собрано 1 из 6'), findsOneWidget);
+    expect(find.text('Обычный · 2027-01-02'), findsOneWidget);
+    expect(find.text('Семилучевая звезда'), findsNothing);
+    await tester.tap(find.text('Карандаш хрониста'));
+    await tester.pumpAndSettle();
+    expect(find.text('Получен за достижение «Первое выполненное дело»'),
+        findsOneWidget);
+  });
   testWidgets(
       'Профиль на узком экране показывает историю и открывает ветку навыка',
       (tester) async {

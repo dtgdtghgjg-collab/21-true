@@ -5,11 +5,17 @@ version: 0.1.0+1
 environment:
   sdk: ">=3.6.0 <4.0.0"
 dependencies:
+  audio_session: 0.2.4
+  chess: 0.8.1
+  crypto: ^3.0.8
+  file_picker: ^13.6.3
   flutter:
     sdk: flutter
   flutter_local_notifications: ^23.2.0
   flutter_timezone: ^5.1.1
+  just_audio: 0.10.6
   material_ui: ^1.1.0
+  path_provider: 2.1.5
   sqflite: ^2.4.2
   timezone: ^0.11.2
 dev_dependencies:
@@ -19,3 +25,7 @@ dev_dependencies:
   sqflite_common_ffi: ^2.4.8
 flutter:
   uses-material-design: true
+  assets:
+    - assets/characters/ayana/front_idle_16x32.png
+    - assets/characters/ayana/portrait_125.png
+    - assets/characters/ayana/mini_32.png

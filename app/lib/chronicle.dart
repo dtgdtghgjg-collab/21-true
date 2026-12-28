@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import 'journal.dart';
 import 'measures.dart';
+import 'chronicle_history.dart';
+import 'chronicle_archive_page.dart';
 
 Future<List<Map<String, Object?>>> goalFortnight(String lastDay) async {
   final end = DateTime.parse('${lastDay}T00:00:00Z');
@@ -16,11 +18,15 @@ Future<List<Map<String, Object?>>> chronicleWeek(String lastDay) async {
   return (await openJournal()).rawQuery('''
     WITH events(day,kind,detail) AS (
       SELECT day,0,body FROM notes WHERE trim(body)!=''
-      UNION ALL SELECT c.day,1,a.title FROM completions c JOIN activities a ON c.activity_id=a.id
+      UNION ALL SELECT c.day,1,COALESCE(d.title,a.title) ||
+        CASE WHEN d.event_minute IS NULL THEN '' ELSE printf(' · %02d:%02d', d.event_minute/60, d.event_minute%60) END
+        FROM completions c JOIN activities a ON c.activity_id=a.id
+        LEFT JOIN completion_details d ON d.activity_id=c.activity_id AND d.day=c.day
       UNION ALL SELECT day,2,exercise || ' · ' || sets || ' × ' || reps FROM workout_entries
       UNION ALL SELECT day,3,COALESCE(NULLIF(task,''),'Фокус') || ' · ' || ((ends-started)/60000) || ' мин'
-        FROM focus WHERE ends<=?
-      UNION ALL SELECT won_on,4,title FROM projects WHERE won_on IS NOT NULL
+        FROM focus WHERE active=0 OR ends<=?
+      UNION ALL SELECT won_on,4,title || CASE WHEN trim(memory)='' THEN '' ELSE ' · ' || memory END
+        FROM projects WHERE won_on IS NOT NULL
     ) SELECT day,kind,detail FROM events WHERE day BETWEEN ? AND ? ORDER BY day DESC,kind,detail
   ''', [DateTime.now().millisecondsSinceEpoch, start, lastDay]);
 }
@@ -42,12 +48,35 @@ class _ChronicleState extends State<Chronicle> {
     });
   }
 
-  Future<(List<Map<String, Object?>>, List<Map<String, Object?>>)> load() =>
-      (chronicleWeek(lastDay), goalFortnight(lastDay)).wait;
+  String get firstDay => dayKey(end.subtract(const Duration(days: 6)));
+  Future<((HistoryPage, Map<HistoryKind, int>), List<Map<String, Object?>>)>
+      load() =>
+          (readWeeklyHistory(firstDay, lastDay), goalFortnight(lastDay)).wait;
+
+  Future<void> openArchive({bool week = false}) async {
+    await Navigator.push(
+        context,
+        MaterialPageRoute(
+            builder: (_) => ChronicleArchivePage(
+                initialFilter: week
+                    ? HistoryFilter(fromDay: firstDay, throughDay: lastDay)
+                    : null)));
+    if (mounted) {
+      setState(() {
+        events = load();
+      });
+    }
+  }
+
   late var events = load();
   @override
   Widget build(BuildContext context) => Scaffold(
-      appBar: AppBar(title: const Text('Журнал персонажа')),
+      appBar: AppBar(title: const Text('Журнал персонажа'), actions: [
+        IconButton(
+            tooltip: 'Архив хроники',
+            icon: const Icon(Icons.archive_outlined),
+            onPressed: () => openArchive()),
+      ]),
       body: SafeArea(
           child: FutureBuilder(
               key: ValueKey(lastDay),
@@ -67,20 +96,12 @@ class _ChronicleState extends State<Chronicle> {
                 if (data == null) {
                   return const Center(child: CircularProgressIndicator());
                 }
-                final (rows, measures) = data;
-                final groups = <String, List<Map<String, Object?>>>{};
-                final counts = List.filled(5, 0);
-                for (final row in rows) {
-                  (groups[row['day'] as String] ??= []).add(row);
-                  counts[row['kind'] as int]++;
+                final ((page, counts), measures) = data;
+                final groups = <String, List<HistoryEntry>>{};
+                for (final entry in page.entries) {
+                  (groups[entry.day] ??= []).add(entry);
                 }
-                const labels = [
-                  'Заметка',
-                  'Дело',
-                  'Упражнение',
-                  'Фокус',
-                  'Победа'
-                ];
+                int count(HistoryKind kind) => counts[kind] ?? 0;
                 final hint = journalHint(lastDay, measures, DateTime.now());
                 return ListView(padding: const EdgeInsets.all(16), children: [
                   Row(children: [
@@ -102,22 +123,23 @@ class _ChronicleState extends State<Chronicle> {
                             ? null
                             : () => moveWeek(7)),
                   ]),
-                  if (rows.isEmpty)
+                  if (page.entries.isEmpty)
                     const Text('За эти дни событий в хронике пока нет.')
                   else
                     Text(
-                        'Дел: ${counts[1]} · Упражнений: ${counts[2]} · Сессий фокуса: ${counts[3]} · Побед: ${counts[4]}'),
+                        'Дел: ${count(HistoryKind.daily) + count(HistoryKind.habit)} · Упражнений: ${count(HistoryKind.workout)} · Сессий фокуса: ${count(HistoryKind.focus)} · Побед: ${count(HistoryKind.victory)}'),
                   for (final group in groups.entries)
                     ExpansionTile(
                         title: Text(group.key),
                         initiallyExpanded: group.key == lastDay,
                         children: [
-                          for (final event in group.value)
-                            ListTile(
-                                title: Text(labels[event['kind'] as int]),
-                                subtitle:
-                                    SelectableText(event['detail'] as String))
+                          for (final entry in group.value)
+                            HistoryEntryTile(entry),
                         ]),
+                  if (page.hasMore)
+                    TextButton(
+                        onPressed: () => openArchive(week: true),
+                        child: const Text('Все события недели')),
                   const ListTile(title: Text('Дневные цели')),
                   if (hint != null)
                     ListTile(

@@ -1,156 +1,49 @@
 import 'package:material_ui/material_ui.dart';
 import 'journal.dart';
+import 'collection.dart';
 import 'profile_page.dart';
+import 'personal_profile.dart';
+import 'legacy_progress.dart';
+import 'reward_reconciliation.dart';
+import 'reward_sources.dart' show hasActiveSlowCycle;
+import 'slow_progress.dart';
 
-class ActivityProgress {
-  final traits = <String, int>{}, skills = <String, int>{};
-  final xpByDay = <String, int>{};
-  final tagHistory = <(String, String), Map<String, int>>{};
-  final milestones = <String, String>{};
-  final rewardHistory = <({String day, String reason, int xp, int crystals})>[];
-  int get crystals => rewardHistory.fold(0, (sum, r) => sum + r.crystals);
-  List<Map<String, Object?>> profile = [];
-  final pesetaHistory = <({String day, String title})>[];
-  int get pesetas => pesetaHistory.length;
-  int xp = 0, activities = 0, goals = 0, sessions = 0;
+export 'legacy_progress.dart' show ActivityProgress, readLegacyProgressIn;
+export 'slow_progress.dart' show SlowCharacterProgress, CharacterProgressView;
 
-  static const xpPerLevel = 21;
-  int get level => 1 + xp ~/ xpPerLevel;
-  int get levelXp => xp % xpPerLevel;
-
-  static const levelsPerRank = 5;
-  int get _rankIndex =>
-      ((level - 1) ~/ levelsPerRank).clamp(0, ranks.length - 1);
-  String get rank => ranks[_rankIndex];
-  ({String name, int level})? get nextRank {
-    final next = _rankIndex + 1;
-    return next == ranks.length
-        ? null
-        : (name: ranks[next], level: 1 + next * levelsPerRank);
-  }
-
-  void _addXp(String day, int amount) {
-    xp += amount;
-    xpByDay.update(day, (value) => value + amount, ifAbsent: () => amount);
-  }
-
-  int xpSince(DateTime start) {
-    final key = dayKey(start);
-    return xpByDay.entries
-        .where((entry) => entry.key.compareTo(key) >= 0)
-        .fold(0, (sum, entry) => sum + entry.value);
-  }
-
-  void countActivities(List<Map<String, Object?>> entries) {
-    final names = <(String, String), String>{
-      for (final r in profile)
-        (
-          r['kind'] == 'trait' ? 'traits' : 'skills',
-          (r['name'] as String).toLowerCase()
-        ): r['name'] as String
-    };
-    final repeats = <String, int>{};
-    final dailyDays = <String>{};
-    final distinct = <String, int>{};
-    for (final r in entries) {
-      final day = r['day'] as String;
-      if (r['habit'] == 0) dailyDays.add(day);
-      final key = "${r['day']}/${(r['title'] as String).trim().toLowerCase()}";
-      final repeat = repeats.update(key, (v) => v + 1, ifAbsent: () => 1);
-      if (repeat == 1) {
-        distinct.update(day, (n) => n + 1, ifAbsent: () => 1);
-        pesetaHistory
-            .add((day: r['day'] as String, title: r['title'] as String));
-      }
-      final gain = (r['reward'] as int) ~/ (r['rank'] == 'F' ? repeat : 1);
-      _addXp(r['day'] as String, gain);
-      activities++;
-      if (activities == 1) unlock('Первое выполненное дело', day);
-      if (activities == 10) unlock('Десять выполненных дел', day);
-      if (activities == 100) unlock('Сто выполненных дел', day);
-      for (final (field, totals) in [('traits', traits), ('skills', skills)]) {
-        for (final name in (r[field] as String)
-            .split(',')
-            .map((s) => s.trim())
-            .where((s) => s.isNotEmpty)
-            .map((s) => names.putIfAbsent((field, s.toLowerCase()), () => s))
-            .toSet()) {
-          totals.update(name, (v) => v + gain, ifAbsent: () => gain);
-          final history = tagHistory.putIfAbsent((field, name), () => {});
-          history.update(day, (v) => v + gain, ifAbsent: () => gain);
-        }
-      }
-    }
-    final weeks = <String, int>{};
-    DateTime? previous;
-    var streak = 0;
-    for (final day in dailyDays.toList()..sort()) {
-      final date = DateTime.parse('${day}T00:00:00Z');
-      streak = previous != null && date.difference(previous).inDays == 1
-          ? streak + 1
-          : 1;
-      previous = date;
-      if (streak >= 2) {
-        bonus(day, 'Серия дейликов · $streak дн.', (streak - 1).clamp(1, 3), 0);
-      }
-      if (streak == 7) unlock('Семь дней подряд', day);
-      final monday = dayKey(date.subtract(Duration(days: date.weekday - 1)));
-      if (weeks.update(monday, (v) => v + 1, ifAbsent: () => 1) == 3) {
-        bonus(day, 'Три активных дня за неделю', 0, 1);
-      }
-    }
-    for (final e in distinct.entries) {
-      if (e.value >= 3) bonus(e.key, 'Три разных дела за день', 1, 0);
-    }
-  }
-
-  void bonus(String day, String reason, int xp, int crystals) {
-    if (xp > 0) _addXp(day, xp);
-    rewardHistory.add((day: day, reason: reason, xp: xp, crystals: crystals));
-  }
-
-  void unlock(String name, String day) {
-    if (milestones.containsKey(name)) return;
-    milestones[name] = day;
-    bonus(day, name, 0, 1);
-  }
-}
+String _signed(int value) => value < 0 ? '$value' : '+$value';
 
 Future<ActivityProgress> readProgress(DateTime day) async {
   final db = await openJournal();
-  final key = dayKey(day);
   return db.transaction((tx) async {
-    final progress = ActivityProgress();
-    final entries = await tx.rawQuery(
-        'SELECT c.day,a.title,a.reward,a.rank,a.traits,a.skills,a.habit FROM completions c JOIN activities a ON a.id=c.activity_id WHERE c.day<=? ORDER BY c.day,a.id',
-        [key]);
-    progress.profile =
-        await tx.query('profile_entries', orderBy: 'group_name, name');
-    progress.countActivities(entries);
-    final goals = await tx.rawQuery(
-        "SELECT day FROM measures WHERE kind='steps' AND amount>=goal AND day<=? ORDER BY day",
-        [key]);
-    progress.goals = goals.length;
-    for (final row in goals) {
-      progress.unlock('Первая цель по шагам', row['day'] as String);
-      progress._addXp(row['day'] as String, 1);
+    final facts = await reconcileRewardFactsIn(tx);
+    return facts == null
+        ? readLegacyProgressIn(tx, day)
+        : readSlowProgressIn(tx, facts, day);
+  });
+}
+
+Future<bool> buyItem(String item) async {
+  final db = await openJournal();
+  return db.transaction((tx) async {
+    if (await hasActiveSlowCycle(tx)) return false;
+    final price = shopItems[item]!.price;
+    final now = DateTime.now();
+    final today = dayKey(now);
+    final p = await readLegacyProgressIn(tx, now);
+    if (p.pesetas < price ||
+        (await tx.query('purchases', where: 'item=?', whereArgs: [item]))
+            .isNotEmpty) {
+      return false;
     }
-    final sessions = await tx.rawQuery(
-        'SELECT day, count(*) AS n FROM focus WHERE ends<=? AND day<=? GROUP BY day ORDER BY day',
-        [DateTime.now().millisecondsSinceEpoch, key]);
-    for (final row in sessions) {
-      progress.unlock('Первая фокус-сессия', row['day'] as String);
-      final count = row['n'] as int;
-      progress.sessions += count;
-      progress._addXp(row['day'] as String, count);
-    }
-    progress.rewardHistory.sort((a, b) => b.day.compareTo(a.day));
-    return progress;
+    await tx.insert('purchases', {'item': item, 'day': today, 'price': price});
+    return true;
   });
 }
 
 class ProgressPage extends StatefulWidget {
-  const ProgressPage(this.day, {super.key});
+  const ProgressPage(this.day, {super.key, this.shopOnly = false});
+  final bool shopOnly;
   final DateTime day;
   @override
   State<ProgressPage> createState() => _ProgressPageState();
@@ -158,29 +51,106 @@ class ProgressPage extends StatefulWidget {
 
 class _ProgressPageState extends State<ProgressPage> {
   late var data = readProgress(widget.day);
+  bool buying = false;
+  Future<void> purchase(String item) async {
+    if (buying) return;
+    setState(() => buying = true);
+    try {
+      final bought = await buyItem(item);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(bought
+                ? 'Предмет добавлен в коллекцию'
+                : 'Покупка недоступна. Проверь баланс и коллекцию.')));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Не удалось сохранить покупку.')));
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          buying = false;
+          data = readProgress(widget.day);
+        });
+      }
+    }
+  }
+
+  List<Widget> shopOffers(ActivityProgress p) => p.slowRules
+      ? const [
+          ListTile(
+              title: Text(
+                  'Цены по редкости утверждены. Ассортимент нового персонажа ещё не утверждён.'))
+        ]
+      : [
+          if (dayKey(widget.day) != dayKey(DateTime.now()))
+            const ListTile(title: Text('Для покупки выбери сегодняшний день')),
+          for (final e in shopItems.entries)
+            ListTile(
+                title: Text(e.value.name),
+                subtitle: Text('Цена в песетах · ${e.value.price}'),
+                trailing: p.purchases.any((r) => r['item'] == e.key)
+                    ? const Text('В коллекции')
+                    : TextButton(
+                        onPressed: buying ||
+                                dayKey(widget.day) != dayKey(DateTime.now()) ||
+                                p.pesetas < e.value.price
+                            ? null
+                            : () => purchase(e.key),
+                        child: const Text('Купить'))),
+        ];
+
   @override
   Widget build(BuildContext context) => Scaffold(
-      appBar: AppBar(title: const Text('Прогресс')),
+      appBar: AppBar(title: Text(widget.shopOnly ? 'Магазин' : 'Прогресс')),
       body: FutureBuilder<ActivityProgress>(
           future: data,
           builder: (context, snapshot) {
             if (snapshot.hasError) {
               return Center(
                   child: TextButton(
-                      onPressed: () =>
-                          setState(() => data = readProgress(widget.day)),
+                      onPressed: () => setState(() {
+                            data = readProgress(widget.day);
+                          }),
                       child: const Text('Не удалось загрузить. Повторить')));
             }
             final p = snapshot.data;
             if (p == null) {
               return const Center(child: CircularProgressIndicator());
             }
+            if (widget.shopOnly) {
+              return ListView(padding: const EdgeInsets.all(16), children: [
+                ListTile(title: Text('Доступно песет: ${p.pesetas}')),
+                ...shopOffers(p)
+              ]);
+            }
             final nextRank = p.nextRank;
             return ListView(padding: const EdgeInsets.all(16), children: [
+              ListTile(
+                leading: const Icon(Icons.person_outline),
+                title: const Text('Личный профиль'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => Scaffold(
+                            appBar: AppBar(title: const Text('Личный профиль')),
+                            body: SafeArea(
+                                child: ListView(
+                                    padding: const EdgeInsets.all(16),
+                                    children: const [
+                                  PersonalProfileCard()
+                                ]))))),
+              ),
               Text('Уровень ${p.level}',
                   style: Theme.of(context).textTheme.headlineMedium),
               Text(
                   '${p.xp} XP всего к ${MaterialLocalizations.of(context).formatMediumDate(widget.day)}'),
+              if (p.slowRules && p.signedPesetaBalance < 0)
+                Text(
+                    'После исправлений осталось покрыть ${-p.signedPesetaBalance} песет. Купленные предметы сохранены.'),
               ListTile(
                 leading: const Icon(Icons.account_balance_wallet_outlined),
                 title: Text('Песеты · ${p.pesetas}'),
@@ -208,28 +178,29 @@ class _ProgressPageState extends State<ProgressPage> {
                                       itemCount: p.rewardHistory.length + 1,
                                       itemBuilder: (context, i) {
                                         if (i == 0) {
-                                          return const ListTile(
-                                              title: Text('Правила наград'),
-                                              subtitle: Text(
-                                                  'За каждое достижение и три дня с дейликами за календарную неделю — 1 изотрет. '
-                                                  'Три разных дела за день дают 1 XP. Серия дейликов со второго дня даёт от 1 до 3 XP в день.'));
+                                          return ListTile(
+                                              title:
+                                                  const Text('Правила наград'),
+                                              subtitle: Text(p.slowRules
+                                                  ? 'За каждое достижение и три дня с дейликами за календарную неделю — 1 изотрет. Повторы уменьшают награду, серия со второго дня даёт 3–15% после дневных ограничений.'
+                                                  : 'За каждое достижение и три дня с дейликами за календарную неделю — 1 изотрет. '
+                                                      'Три разных дела за день дают 1 XP. Серия дейликов со второго дня даёт от 1 до 3 XP в день.'));
                                         }
                                         final r = p.rewardHistory[i - 1];
                                         return ListTile(
                                             title: Text(r.reason),
                                             subtitle: Text(r.day),
-                                            trailing: Text(r.xp > 0
-                                                ? '+${r.xp} XP'
-                                                : '+${r.crystals} изотрет'));
+                                            trailing: Text(r.xp != 0
+                                                ? '${_signed(r.xp)} XP'
+                                                : '${_signed(r.crystals)} изотрет'));
                                       })))))),
               const SizedBox(height: 12),
               LinearProgressIndicator(
-                  value: p.levelXp / ActivityProgress.xpPerLevel,
+                  value: p.levelXp / p.levelCostXp,
                   semanticsLabel: 'Прогресс уровня',
-                  semanticsValue:
-                      '${p.levelXp} из ${ActivityProgress.xpPerLevel} XP'),
+                  semanticsValue: '${p.levelXp} из ${p.levelCostXp} XP'),
               Text(
-                  'До уровня ${p.level + 1} — ${ActivityProgress.xpPerLevel - p.levelXp} XP'),
+                  'До уровня ${p.level + 1} — ${p.levelCostXp - p.levelXp} XP'),
               ListTile(
                   leading: const Icon(Icons.military_tech_outlined),
                   title: Text('Ранг персонажа · ${p.rank}'),
@@ -274,14 +245,16 @@ class _ProgressPageState extends State<ProgressPage> {
                                               itemBuilder: (context, i) => ListTile(
                                                   title: Text(days[i]),
                                                   trailing: Text(
-                                                      '+${p.xpByDay[days[i]]} XP')))))));
+                                                      '${_signed(p.xpByDay[days[i]]!)} XP')))))));
                     }),
               ]),
               ListTile(
                   title: const Text('Выполнено дел'),
                   trailing: Text('${p.activities}')),
               ListTile(
-                  title: const Text('Достигнуто целей по шагам'),
+                  title: Text(p.slowRules
+                      ? 'Достигнуто дневных целей'
+                      : 'Достигнуто целей по шагам'),
                   trailing: Text('${p.goals}')),
               ListTile(
                   title: const Text('Завершено фокус-сессий'),
@@ -294,21 +267,37 @@ class _ProgressPageState extends State<ProgressPage> {
                     await Navigator.push(
                         context,
                         MaterialPageRoute(
-                            builder: (_) =>
-                                DevelopmentPage(p.profile, p.tagHistory)));
+                            builder: (_) => DevelopmentPage.fromProgress(p)));
                     if (mounted) {
-                      setState(() => data = readProgress(widget.day));
+                      setState(() {
+                        data = readProgress(widget.day);
+                      });
                     }
                   }),
               const ListTile(title: Text('Достижения')),
-              for (final name in [
-                'Первое выполненное дело',
-                'Десять выполненных дел',
-                'Сто выполненных дел',
-                'Первая цель по шагам',
-                'Первая фокус-сессия',
-                'Семь дней подряд'
-              ])
+              ExpansionTile(
+                  title: const Text('Магазин'),
+                  subtitle: Text('Доступно песет: ${p.pesetas}'),
+                  children: shopOffers(p)),
+              if (p.slowRules)
+                const ListTile(
+                    leading: Icon(Icons.inventory_2_outlined),
+                    title: Text('Коллекция'),
+                    subtitle: Text(
+                        'Коллекция текущего персонажа во вкладке «Предметы».'))
+              else
+                ListTile(
+                    leading: const Icon(Icons.inventory_2_outlined),
+                    title: const Text('Коллекция'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                            builder: (_) => CollectionPage(p.milestones,
+                                asOf: dayKey(widget.day),
+                                activeDays: p.activityDays,
+                                purchases: p.purchases)))),
+              for (final name in collectionItems.keys)
                 ListTile(
                     leading: Icon(p.milestones.containsKey(name)
                         ? Icons.emoji_events
@@ -327,28 +316,68 @@ class _PesetaHistoryPage extends StatelessWidget {
   final ActivityProgress progress;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('История песет')),
-        body: SafeArea(
-            child: Column(children: [
+  Widget build(BuildContext context) {
+    final slow = progress.slowProgress;
+    if (slow != null) {
+      final entries =
+          slow.operations.where((entry) => entry.asset == 'peseta').toList();
+      return Scaffold(
+          appBar: AppBar(title: const Text('История песет')),
+          body: SafeArea(
+              child: Column(children: [
+            ListTile(
+                title: Text('Доступно · ${slow.pesetas}'),
+                subtitle: Text(
+                    'Начислено ${slow.earnedPesetaAmount} · потрачено ${slow.spent}')),
+            if (slow.signedPesetas < 0)
+              ListTile(
+                  title: Text('Осталось покрыть ${-slow.signedPesetas} песет'),
+                  subtitle:
+                      const Text('Исправления не удаляют купленные предметы.')),
+            const ListTile(
+                subtitle: Text(
+                    'За каждый начисленный XP — 5 песет. Исправления отражены отдельными строками.')),
+            Expanded(
+                child: entries.isEmpty
+                    ? const Center(child: Text('Пока нет начислений'))
+                    : ListView.builder(
+                        itemCount: entries.length,
+                        itemBuilder: (context, index) {
+                          final item = entries[index];
+                          return ListTile(
+                              title: Text(item.reason),
+                              subtitle: Text(item.day),
+                              trailing: Text(_signed(item.delta)));
+                        })),
+          ])));
+    }
+    return Scaffold(
+      appBar: AppBar(title: const Text('История песет')),
+      body: SafeArea(
+          child: Column(children: [
+        ListTile(
+            title: Text('Баланс · ${progress.pesetas}'),
+            subtitle: const Text(
+                'За каждое разное дело или привычку — одна песета в день.')),
+        if (progress.spent > 0)
           ListTile(
-              title: Text('Баланс · ${progress.pesetas}'),
-              subtitle: const Text(
-                  'За каждое разное дело или привычку — одна песета в день.')),
-          Expanded(
-              child: progress.pesetaHistory.isEmpty
-                  ? const Center(child: Text('Пока нет начислений'))
-                  : ListView.builder(
-                      itemCount: progress.pesetaHistory.length,
-                      itemBuilder: (context, index) {
-                        final item = progress.pesetaHistory[
-                            progress.pesetaHistory.length - index - 1];
-                        return ListTile(
-                            title: Text(item.title),
-                            subtitle: Text(MaterialLocalizations.of(context)
-                                .formatFullDate(DateTime.parse(item.day))),
-                            trailing: const Text('+1'));
-                      })),
-        ])),
-      );
+              title: const Text('Потрачено в магазине'),
+              trailing: Text('−${progress.spent}')),
+        Expanded(
+            child: progress.pesetaHistory.isEmpty
+                ? const Center(child: Text('Пока нет начислений'))
+                : ListView.builder(
+                    itemCount: progress.pesetaHistory.length,
+                    itemBuilder: (context, index) {
+                      final item = progress.pesetaHistory[
+                          progress.pesetaHistory.length - index - 1];
+                      return ListTile(
+                          title: Text(item.title),
+                          subtitle: Text(MaterialLocalizations.of(context)
+                              .formatFullDate(DateTime.parse(item.day))),
+                          trailing: const Text('+1'));
+                    })),
+      ])),
+    );
+  }
 }

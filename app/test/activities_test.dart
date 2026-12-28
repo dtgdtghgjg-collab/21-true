@@ -8,6 +8,44 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
+  test('Перенос отметки меняет день награды и учитывает расписание', () async {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+    final directory = await Directory.systemTemp.createTemp('app21-move-');
+    await databaseFactory.setDatabasesPath(directory.path);
+    final db = await openJournal();
+    addTearDown(() async {
+      await db.close();
+      await directory.delete(recursive: true);
+    });
+    const from = '2027-01-02';
+    const to = '2026-12-31';
+    final id = await db.insert('activities',
+        {'title': 'Читать', 'habit': 1, 'start_day': to, 'interval_days': 2});
+    await setCompletion(db, id, from, true);
+    await setCompletion(db, id, from, true);
+    await db.insert('pauses', {'activity_id': id, 'since': '2027-01-04'});
+    for (final blocked in ['2027-01-01', '2027-01-04']) {
+      expect(await moveCompletion(db, id, from, blocked), isFalse);
+    }
+    expect((await readProgress(DateTime.parse(to))).activities, 0);
+    expect(await moveCompletion(db, id, from, to), isTrue);
+    expect(await moveCompletion(db, id, from, to), isFalse);
+    final progress = await readProgress(DateTime.parse(from));
+    expect(progress.activities, 1);
+    expect(progress.pesetaHistory, [(day: to, title: 'Читать')]);
+    expect(progress.xpSince(DateTime.parse(from)), 0);
+    await db.insert('completions', {'activity_id': id, 'day': from});
+    expect(await moveCompletion(db, id, from, to), isFalse);
+    expect(await db.query('completions'), hasLength(2));
+    await setCompletion(db, id, to, false);
+    await setCompletion(db, id, to, false);
+    final log = await db.query('completion_changes', orderBy: 'id');
+    expect(log.map((r) => (r['old_day'], r['new_day'])),
+        [(null, from), (from, to), (to, null)]);
+    expect(log.every((r) => r['recorded_at'] is int), isTrue);
+  });
+
   test('Ранги персонажа на границах повышения и после высшего ранга', () {
     final progress = ActivityProgress();
     const expected = ['F', 'E', 'D', 'C', 'B', 'A', 'S', 'SS', 'SSS', 'R'];

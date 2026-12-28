@@ -55,7 +55,8 @@ void main() {
     });
     for (final kind in Measure.values) {
       await tester.pumpWidget(MaterialApp(
-          home: MeasurePage(kind, DateTime(2027, 1, 1), key: ValueKey(kind))));
+          home: MeasurePage(kind, DateTime(2027, 1, 1),
+              clock: () => DateTime(2027, 1, 1, 12), key: ValueKey(kind))));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField).at(1), '123');
       await tester.tap(find.text('Сохранить'));

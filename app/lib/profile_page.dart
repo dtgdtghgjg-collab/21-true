@@ -1,9 +1,19 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'development.dart';
+import 'balance_rules.dart';
+import 'legacy_progress.dart';
+import 'slow_progress.dart';
+import 'journal.dart' show openJournal;
+import 'skill_catalog_page.dart';
+import 'skill_tree_page.dart';
 
 class DevelopmentPage extends StatefulWidget {
-  const DevelopmentPage(this.profile, this.history, {super.key});
+  const DevelopmentPage(this.profile, this.history, {this.slow, super.key});
+  factory DevelopmentPage.fromProgress(ActivityProgress progress, {Key? key}) =>
+      DevelopmentPage(progress.profile, progress.tagHistory,
+          slow: progress.slowProgress, key: key);
+  final SlowCharacterProgress? slow;
   final List<Map<String, Object?>> profile;
   final Map<(String, String), Map<String, int>> history;
   @override
@@ -12,23 +22,137 @@ class DevelopmentPage extends StatefulWidget {
 
 class _DevelopmentPageState extends State<DevelopmentPage> {
   late final entries = [...widget.profile];
+  late var active = widget.slow;
   bool skills = false;
 
-  Future<void> add() async {
-    final entry = await Navigator.push<Map<String, Object?>>(
+  Future<void> _openCatalog() async {
+    var changed = false;
+    await Navigator.push<void>(
         context,
         MaterialPageRoute(
-            builder: (_) => _EntryForm(skills, [
-                  for (final r in entries)
-                    if (r['kind'] == 'skill' &&
-                        r['parent_skill'] == null &&
-                        (widget.history[('skills', r['name'] as String)]?.values
-                                    .fold<int>(0, (a, b) => a + b) ??
-                                0) >=
-                            21)
-                      r['name'] as String
-                ])));
-    if (entry != null && mounted) setState(() => entries.add(entry));
+            builder: (_) => SkillCatalogPage(onChanged: () => changed = true)));
+    if (!changed || !mounted) return;
+    try {
+      final current = active;
+      if (current == null) {
+        final db = await openJournal();
+        final configured = await db.query('profile_entries');
+        if (!mounted) return;
+        setState(() {
+          entries
+            ..clear()
+            ..addAll(configured);
+        });
+      } else {
+        // Use the ordinary development refresh after the explicit add;
+        // the template picker itself reads links/XP without reconciliation.
+        final refreshed =
+            await readCurrentSlowProgress(DateTime.parse(current.asOf));
+        if (refreshed == null || !mounted) return;
+        setState(() {
+          active = refreshed;
+          entries
+            ..clear()
+            ..addAll(refreshed.profile);
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Навык сохранён. Обнови экран развития.')));
+      }
+    }
+  }
+
+  List<SkillTreeNode> _actualTree() {
+    final current = active;
+    if (current != null) {
+      return [
+        for (final tag
+            in current.tags.where((t) => t.kind == RewardTagKind.skill))
+          SkillTreeNode(
+            id: 'tag:${tag.id}',
+            name: tag.name,
+            group: tag.group,
+            parentName: tag.parent,
+            configured: tag.configured,
+            xp: tag.xp,
+            tier: skillTierNameV2(tag.xp),
+          )
+      ];
+    }
+    final configured = entries.where((r) => r['kind'] == 'skill');
+    final names = {
+      for (final r in configured) r['name'] as String,
+      for (final key in widget.history.keys)
+        if (key.$1 == 'skills') key.$2,
+    };
+    return [for (final name in names) _legacyTreeNode(name, configured)];
+  }
+
+  SkillTreeNode _legacyTreeNode(
+      String name, Iterable<Map<String, Object?>> configured) {
+    final row = configured.where((r) => r['name'] == name).firstOrNull;
+    final xp = (widget.history[('skills', name)] ?? const <String, int>{})
+        .values
+        .fold<int>(0, (a, b) => a + b);
+    final id = row?['tag_id'];
+    return SkillTreeNode(
+      id: id is int ? 'tag:$id' : 'legacy:$name',
+      name: name,
+      group: row?['group_name'] as String? ?? 'Без группы',
+      parentName: row?['parent_skill'] as String?,
+      configured: row != null,
+      xp: xp,
+      tier: skillTier(xp),
+    );
+  }
+
+  Future<void> add() async {
+    final current = active;
+    final parents = current == null
+        ? [
+            for (final r in entries)
+              if (r['kind'] == 'skill' &&
+                  r['parent_skill'] == null &&
+                  (widget.history[('skills', r['name'] as String)]?.values
+                              .fold<int>(0, (a, b) => a + b) ??
+                          0) >=
+                      21)
+                r['name'] as String
+          ]
+        : [
+            for (final tag in current.tags)
+              if (tag.kind == RewardTagKind.skill &&
+                  tag.configured &&
+                  tag.parent == null &&
+                  tag.xp >= skillThresholds[1])
+                tag.name
+          ];
+    final entry = await Navigator.push<Map<String, Object?>>(context,
+        MaterialPageRoute(builder: (_) => _EntryForm(skills, parents)));
+    if (entry == null || !mounted) return;
+    if (current == null) {
+      setState(() => entries.add(entry));
+      return;
+    }
+    try {
+      final refreshed =
+          await readCurrentSlowProgress(DateTime.parse(current.asOf));
+      if (refreshed != null && mounted) {
+        setState(() {
+          active = refreshed;
+          entries
+            ..clear()
+            ..addAll(refreshed.profile);
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Настройка сохранена. Обнови экран развития.')));
+      }
+    }
   }
 
   @override
@@ -44,24 +168,36 @@ class _DevelopmentPageState extends State<DevelopmentPage> {
               int score,
               Map<String, int> history
             })>>{};
-    final names = {
-      for (final r in configured) r['name'] as String,
-      for (final key in widget.history.keys)
-        if (key.$1 == field) key.$2
-    };
-    for (final name in names) {
-      final row = configured.where((r) => r['name'] == name).firstOrNull;
-      final group = row?['group_name'] as String? ?? 'Без группы';
-      final history = widget.history[(field, name)] ?? {};
-      final score = skills
-          ? history.values.fold<int>(0, (a, b) => a + b)
-          : traitScore(row?['baseline'] as int? ?? 0, history);
-      (groups[group] ??= []).add((
-        name: name,
-        parent: row?['parent_skill'] as String?,
-        score: score,
-        history: history
-      ));
+    final current = active;
+    if (current == null) {
+      final names = {
+        for (final r in configured) r['name'] as String,
+        for (final key in widget.history.keys)
+          if (key.$1 == field) key.$2
+      };
+      for (final name in names) {
+        final row = configured.where((r) => r['name'] == name).firstOrNull;
+        final group = row?['group_name'] as String? ?? 'Без группы';
+        final history = widget.history[(field, name)] ?? {};
+        final score = skills
+            ? history.values.fold<int>(0, (a, b) => a + b)
+            : traitScore(row?['baseline'] as int? ?? 0, history);
+        (groups[group] ??= []).add((
+          name: name,
+          parent: row?['parent_skill'] as String?,
+          score: score,
+          history: history
+        ));
+      }
+    } else {
+      for (final tag in current.tags.where((tag) => tag.kind.name == kind)) {
+        (groups[tag.group] ??= []).add((
+          name: tag.name,
+          parent: tag.parent,
+          score: tag.displayedValue,
+          history: tag.history
+        ));
+      }
     }
     return Scaffold(
         appBar: AppBar(title: const Text('Развитие')),
@@ -82,9 +218,28 @@ class _DevelopmentPageState extends State<DevelopmentPage> {
               icon: const Icon(Icons.add),
               label: Text(
                   skills ? 'Добавить навык' : 'Добавить подхарактеристику')),
-          Text(skills
-              ? 'Практик — с 21 XP, мастер — с 63 XP по навыку. С уровня практика можно добавить свою специализацию.'
-              : 'Пять составляющих формируют характеристику. Каждые 21 XP дают один балл. В рост засчитывается до 21 XP в день.'),
+          if (skills)
+            Wrap(spacing: 8, runSpacing: 4, children: [
+              TextButton.icon(
+                  onPressed: _openCatalog,
+                  icon: const Icon(Icons.search),
+                  label: const Text('Каталог навыков (500)')),
+              TextButton.icon(
+                  onPressed: () => Navigator.push<void>(
+                      context,
+                      MaterialPageRoute(
+                          builder: (_) => SkillTreePage(_actualTree(),
+                              slowRules: active != null))),
+                  icon: const Icon(Icons.account_tree_outlined),
+                  label: const Text('Дерево развития')),
+            ]),
+          Text(current == null
+              ? (skills
+                  ? 'Практик — с 21 XP, мастер — с 63 XP по навыку. С уровня практика можно добавить свою специализацию.'
+                  : 'Пять составляющих формируют характеристику. Каждые 21 XP дают один балл. В рост засчитывается до 21 XP в день.')
+              : (skills
+                  ? 'Базовый → Ученик (100 XP) → Практик (400) → Специалист (1200) → Мастер (3000). Ветка открывается с Практика.'
+                  : 'Каждые 200 профильных XP дают один балл. На каждую подхарактеристику засчитывается до 50 XP в день.')),
           for (final g in groups.entries)
             ExpansionTile(
                 initiallyExpanded: true,
@@ -103,11 +258,15 @@ class _DevelopmentPageState extends State<DevelopmentPage> {
                               if (item.parent != null)
                                 Text('Специализация навыка «${item.parent}»'),
                               Text(skills
-                                  ? '${skillTier(item.score)} · ${item.score} XP'
+                                  ? '${current == null ? skillTier(item.score) : skillTierNameV2(item.score)} · ${item.score} XP'
                                   : '${item.score} / 100'),
                               LinearProgressIndicator(
                                   value: skills
-                                      ? (item.score / 63).clamp(0, 1)
+                                      ? (item.score /
+                                              (current == null
+                                                  ? 63
+                                                  : skillThresholds.last))
+                                          .clamp(0, 1)
                                       : item.score / 100),
                             ]),
                         children: [
@@ -117,7 +276,8 @@ class _DevelopmentPageState extends State<DevelopmentPage> {
                               in item.history.entries.toList().reversed)
                             ListTile(
                                 title: Text(e.key),
-                                trailing: Text('+${e.value} XP')),
+                                trailing: Text(
+                                    '${e.value < 0 ? '' : '+'}${e.value} XP')),
                         ])
                 ])
         ])));
@@ -174,19 +334,6 @@ class _EntryFormState extends State<_EntryForm> {
               Text(widget.skills ? 'Новый навык' : 'Новая подхарактеристика')),
       body: SafeArea(
           child: ListView(padding: const EdgeInsets.all(16), children: [
-        if (widget.skills)
-          ExpansionTile(title: const Text('Каталог специализаций'), children: [
-            for (final g in skillCatalog.entries)
-              ExpansionTile(title: Text(g.key), children: [
-                for (final n in g.value)
-                  ListTile(
-                      title: Text(n),
-                      onTap: () {
-                        group.text = g.key;
-                        name.text = n;
-                      })
-              ])
-          ]),
         TextField(
             controller: group,
             decoration: InputDecoration(
